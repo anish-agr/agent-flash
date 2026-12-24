@@ -1,4 +1,5 @@
-//! `flash hooks`: Agent Flash's entries in Claude Code's `settings.json`.
+//! `flash hooks`: Agent Flash's entries in the settings of Claude Code, Gemini CLI and
+//! Codex.
 
 use std::fs;
 use std::io;
@@ -62,10 +63,7 @@ pub enum HooksAction {
 pub fn run(env: &Env, action: HooksAction) -> Outcome {
     match action {
         HooksAction::Install { settings, dry_run } => {
-            let path = settings.unwrap_or_else(paths::claude_settings);
-            let program = std::env::current_exe().map_err(|e| format!("cannot locate this executable: {e}"))?;
-            let change = install(&path, &program, env.port(), Host::default(), dry_run)?;
-            describe(&path, &change, dry_run);
+            add(env, settings.unwrap_or_else(paths::claude_settings), Host::ClaudeCode, dry_run)?;
         }
         HooksAction::Uninstall { settings, dry_run } => {
             let path = settings.unwrap_or_else(paths::claude_settings);
@@ -80,55 +78,23 @@ pub fn run(env: &Env, action: HooksAction) -> Outcome {
         }
         HooksAction::Remote { host } => remote(env, &host)?,
         HooksAction::Gemini { settings, dry_run } => {
-            let path = settings.unwrap_or_else(paths::gemini_settings);
-            let program = std::env::current_exe().map_err(|e| format!("cannot locate this executable: {e}"))?;
-            let change = install(&path, &program, env.port(), Host::Gemini, dry_run)?;
-            describe(&path, &change, dry_run);
-            if change.changed && !dry_run {
-                println!("{}", style::dim("Gemini sessions already open use these once restarted."));
+            add(env, settings.unwrap_or_else(paths::gemini_settings), Host::Gemini, dry_run)?;
+        }
+        HooksAction::Codex { file, dry_run } => {
+            if add(env, file.unwrap_or_else(paths::codex_hooks), Host::Codex, dry_run)? {
+                println!("{}", style::dim("Codex will not run a new hook until you have reviewed it there."));
             }
         }
-        HooksAction::Codex { file, dry_run } => codex(file, dry_run)?,
     }
     Ok(())
 }
 
-/// Writes a `hooks.json` that makes Codex sessions flash. Codex runs a command for
-/// each event instead of posting to an address, so each of its hooks runs
-/// `flash hook`, which starts the agent if it is not up and hands the event over.
-///
-/// A file that holds anything but Agent Flash's own hooks is printed rather than
-/// written, because merging somebody else's hooks is their decision, not ours.
-fn codex(file: Option<PathBuf>, dry_run: bool) -> Outcome {
-    let path = file.unwrap_or_else(paths::codex_hooks);
+/// Adds the hooks for `host` to `path` and says so. Returns whether the file changed.
+fn add(env: &Env, path: PathBuf, host: Host, dry_run: bool) -> Result<bool, String> {
     let program = std::env::current_exe().map_err(|e| format!("cannot locate this executable: {e}"))?;
-    let desired = settings::codex_hooks(&program.to_string_lossy());
-    let mut text = serde_json::to_string_pretty(&desired).expect("a JSON value always serialises");
-    text.push('\n');
-
-    let existing = match fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("could not read {}: {e}", paths::display(&path))),
-    };
-    let ours = existing.as_deref().is_none_or(settings::codex_hooks_are_only_ours);
-    if dry_run || !ours {
-        if !ours {
-            println!("{} holds hooks that are not ours, so nothing was written.", paths::display(&path));
-            println!("{}", style::dim("Merge these entries into its \"hooks\" object by hand:"));
-        }
-        println!("{text}");
-        return Ok(());
-    }
-    if existing.as_deref() == Some(text.as_str()) {
-        println!("{}  already current", paths::display(&path));
-        return Ok(());
-    }
-    store::write_atomic(&path, text.as_bytes())
-        .map_err(|e| format!("could not write {}: {e}", paths::display(&path)))?;
-    println!("{} {} events in {}", style::green("✓"), settings::CODEX_EVENTS.len(), paths::display(&path));
-    println!("{}", style::dim("Codex sessions already open use these once restarted."));
-    Ok(())
+    let change = install(env, &path, &program, host, dry_run)?;
+    describe(&path, &change, dry_run);
+    Ok(change.changed && !dry_run)
 }
 
 /// Prints a `settings.json` for Claude Code on another machine, with hooks that
@@ -160,14 +126,75 @@ fn remote(env: &Env, host: &str) -> Outcome {
 }
 
 /// Installs the hooks in `path`, keeping a copy of the previous file.
-pub fn install(path: &Path, program: &Path, port: u16, host: Host, dry_run: bool) -> Result<Change, String> {
+pub fn install(env: &Env, path: &Path, program: &Path, host: Host, dry_run: bool) -> Result<Change, String> {
     let original = read(path)?;
-    let spec = Install { port, program: program.display().to_string(), remote: None, host };
+    let spec = Install { port: env.port(), program: program.display().to_string(), remote: None, host };
     let change = settings::install(original.as_deref(), &spec).map_err(|e| e.to_string())?;
-    if change.changed && !dry_run {
-        write(path, original.as_deref(), &change.text)?;
+    if !dry_run {
+        remember(env, path);
+        if change.changed {
+            write(path, original.as_deref(), &change.text)?;
+        }
     }
     Ok(change)
+}
+
+/// Brings hooks an earlier version put in Gemini CLI or Codex up to date. A tool that
+/// has none of ours is left alone.
+pub fn refresh_others(env: &Env, program: &Path) -> Vec<(PathBuf, Result<Change, String>)> {
+    [(paths::gemini_settings(), Host::Gemini), (paths::codex_hooks(), Host::Codex)]
+        .into_iter()
+        .filter(|(path, _)| matches!(uninstall(path, true), Ok(Some(change)) if change.removed > 0))
+        .map(|(path, host)| {
+            let result = install(env, &path, program, host, false);
+            (path, result)
+        })
+        .collect()
+}
+
+/// The files hooks were ever written to, one path a line. `CLAUDE_CONFIG_DIR` and
+/// `--settings` can put them anywhere, and uninstalling has to find them all again.
+fn record(env: &Env) -> PathBuf {
+    env.paths.data_dir.join("hook-files")
+}
+
+fn remember(env: &Env, path: &Path) {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned()).display().to_string();
+    let known = fs::read_to_string(record(env)).unwrap_or_default();
+    if !known.lines().any(|line| line == path) {
+        let _ = store::write_atomic(&record(env), format!("{known}{path}\n").as_bytes());
+    }
+}
+
+/// Removes the hooks from every file known to hold them: the ones written to before,
+/// and where each tool keeps its settings.
+pub fn uninstall_everywhere(env: &Env) -> Vec<(PathBuf, Result<usize, String>)> {
+    let mut files = vec![
+        paths::claude_settings(),
+        paths::home().join(".claude").join("settings.json"),
+        paths::gemini_settings(),
+        paths::codex_hooks(),
+    ];
+    files.extend(fs::read_to_string(record(env)).unwrap_or_default().lines().map(PathBuf::from));
+    let results = uninstall_from(files);
+    if results.iter().all(|(_, result)| result.is_ok()) {
+        let _ = fs::remove_file(record(env));
+    }
+    results
+}
+
+/// One file that cannot be read or written does not keep the hooks in the others.
+fn uninstall_from(files: Vec<PathBuf>) -> Vec<(PathBuf, Result<usize, String>)> {
+    let mut results: Vec<(PathBuf, Result<usize, String>)> = Vec::new();
+    for path in files {
+        if results.iter().all(|(done, _)| *done != path) {
+            let removed = uninstall(&path, false)
+                .map(|change| change.map_or(0, |c| c.removed))
+                .map_err(|e| format!("could not remove the hooks from {}: {e}", paths::display(&path)));
+            results.push((path, removed));
+        }
+    }
+    results
 }
 
 pub fn uninstall(path: &Path, dry_run: bool) -> Result<Option<Change>, String> {
@@ -212,7 +239,7 @@ fn describe(path: &Path, change: &Change, dry_run: bool) {
         let replaced =
             if change.removed > 0 { format!(", replacing {} older ones", change.removed) } else { String::new() };
         println!("added {} hooks to {shown}{replaced}", change.added);
-        println!("{}", style::dim("Claude Code reads hooks when a session starts; restart open sessions to use them."));
+        println!("{}", style::dim("Sessions read their hooks when they start; restart the open ones to use these."));
     } else {
         println!("removed {} hooks from {shown}", change.removed);
     }
@@ -271,5 +298,22 @@ mod tests {
         let text = settings::install(None, &spec).unwrap().text;
         assert_eq!(installed_program(&text).as_deref(), Some("/opt/flash/bin/flash"));
         assert_eq!(installed_program("{}"), None);
+    }
+
+    #[test]
+    fn a_broken_file_does_not_keep_the_hooks_in_the_others() {
+        let dir = std::env::temp_dir().join(format!("agent-flash-hooks-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let spec = Install { port: 1, program: "/bin/flash".into(), remote: None, host: Host::Codex };
+        let (broken, good) = (dir.join("broken.json"), dir.join("good.json"));
+        fs::write(&broken, "{ not json").unwrap();
+        fs::write(&good, settings::install(None, &spec).unwrap().text).unwrap();
+        let results = uninstall_from(vec![broken, good.clone(), good.clone(), dir.join("missing.json")]);
+        assert!(results[0].1.is_err());
+        assert_eq!(results[1].1, Ok(settings::CODEX_SUBSCRIPTIONS.len()));
+        assert_eq!(results[2].1, Ok(0), "a missing file is not a failure, and good.json was done once");
+        assert_eq!(results.len(), 3);
+        assert!(!fs::read_to_string(&good).unwrap().contains("flash"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -208,7 +208,8 @@ pub fn classify(ev: &HookEvent) -> Effect {
         "Elicitation" => Effect::Signal { kind: Attention::Question, wait: None },
         "ElicitationResult" => Effect::Progress { tool_use_id: None },
         "Notification" => match ev.notification_type.as_deref() {
-            Some("permission_prompt") => Effect::Signal { kind: Attention::Approval, wait: None },
+            // Gemini CLI calls its permission prompt `ToolPermission`.
+            Some("permission_prompt" | "ToolPermission") => Effect::Signal { kind: Attention::Approval, wait: None },
             Some("elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input") => {
                 Effect::Signal { kind: Attention::Question, wait: None }
             }
@@ -349,6 +350,10 @@ mod tests {
         assert_eq!(
             c(json!({"hook_event_name": "BeforeTool", "session_id": "s", "tool_name": "run_shell_command"})),
             Effect::Progress { tool_use_id: None }
+        );
+        assert_eq!(
+            c(json!({"hook_event_name": "Notification", "session_id": "s", "notification_type": "ToolPermission"})),
+            Effect::Signal { kind: Attention::Approval, wait: None }
         );
     }
 

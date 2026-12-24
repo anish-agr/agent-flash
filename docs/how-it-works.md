@@ -83,7 +83,7 @@ Each event is classified:
 | `PermissionRequest` | Approval, waiting on its `tool_use_id` |
 | `PreToolUse` for `AskUserQuestion` | Question, waiting on its `tool_use_id` |
 | `Elicitation` | Question, waiting |
-| `Notification` of type `permission_prompt` | Approval, waiting |
+| `Notification` of type `permission_prompt`, or `ToolPermission` from Gemini CLI | Approval, waiting |
 | `Notification` of type `elicitation_dialog`, `elicitation_url_dialog` or `agent_needs_input` | Question, waiting |
 | `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` | Ends the wait with that `tool_use_id` |
 | `ElicitationResult` | Ends waits without an id |

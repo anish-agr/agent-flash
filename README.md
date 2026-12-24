@@ -182,7 +182,8 @@ Control; see [Troubleshooting](#troubleshooting).
 flash uninstall
 ```
 
-This stops the agent and removes the hooks and the login item. Add `--purge` to
+This removes the hooks from Claude Code, Gemini CLI, and Codex, removes the login
+item, and stops the agent. Add `--purge` to
 delete the settings, the journal and the saved state as well. The programs stay. If
 Homebrew or Scoop installed them, remove them with `brew uninstall agent-flash` or
 `scoop uninstall agent-flash`; otherwise delete them. On Windows:
@@ -340,40 +341,31 @@ Code's, and runs a command for each event:
 flash hooks gemini
 ```
 
-Hooks belonging to other tools in that file are left alone, and `flash hooks
-uninstall --settings ~/.gemini/settings.json` takes only ours out again.
+Hooks belonging to other tools in that file are left alone. `flash uninstall` takes
+ours out again, and so does `flash hooks uninstall --settings
+~/.gemini/settings.json` on its own.
 
-Gemini renames several of the events, and Agent Flash follows its mapping: a
-finished turn is `AfterAgent`, a submitted prompt is `BeforeAgent`, and tool calls
-are `BeforeTool` and `AfterTool`. Questions come through Gemini's `ask_user` tool,
-so done, question and the waits all work. Gemini has no separate approval event, so
-approvals arrive only if it raises a notification for them.
+A finished turn, a question, and a permission prompt each flash. Gemini starts a new
+process for every hook it runs, so none of these hooks fires on ordinary tool calls.
+Because of that, an approval shows as waiting in `flash status` until the turn ends.
 
 ### Codex
 
-Codex keeps hooks in `~/.codex/hooks.json` and names its events the way Claude Code
-does. It runs a command for each one rather than posting to an address, so every
-event runs `flash hook`, which starts the agent if it is not up and hands the event
-over on standard input:
+Codex keeps hooks in `~/.codex/hooks.json`:
 
 ```bash
 flash hooks codex
 ```
 
-That writes the file, or prints the entries to merge by hand if the file already
-holds hooks of your own. Codex's own `notify` setting is left alone. Restart any
-Codex session that is already open.
+This merges into the file and leaves other tools' hooks and Codex's own `notify`
+setting alone. Codex will not run a new hook until you have reviewed it there, so
+start Codex and approve them.
 
-Codex raises the finished-turn and approval signals and keeps `flash status`
-up to date. It has no equivalent of Claude Code's `AskUserQuestion` tool or of
-`StopFailure`, so the question and error signals stay Claude Code's.
+A finished turn and an approval each flash. Codex has no hook for a question or a
+failed turn. Like Gemini, it starts a process per hook, so ordinary tool calls run
+none and an approval shows as waiting until the turn ends.
 
-Tested against Codex 0.164, which reads and validates the file, down to clamping a
-timeout it thinks too long. Its hooks did not run in a non-interactive `codex exec`
-run, so check an interactive one before relying on them. Start Codex, let a turn
-finish, then run `flash log --since 5m --all`: an entry means events are arriving,
-and nothing there means your version of Codex does not run them. `flash hooks codex
---dry-run` prints the file for comparing against your version's documentation.
+To check that events arrive, let a turn finish and run `flash log --since 5m --all`.
 
 ### From another machine
 

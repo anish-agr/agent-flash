@@ -154,6 +154,25 @@ jobs:
             schtasks //Query //TN "Agent Flash" > /dev/null
             echo "start-at-login task created"
           fi
+          target/release/flash hooks gemini
+          target/release/flash hooks codex
+          # Uninstalling must take every hook out even when the agent will not stop, so
+          # something that never answers takes its place on the port.
+          target/release/flash agent stop
+          python="$(command -v python || command -v python3)"
+          "$python" -c 'import socket, time; s = socket.create_server(("127.0.0.1", 47823)); time.sleep(120)' &
+          stuck=$!
+          sleep 2
+          if target/release/flash uninstall --purge; then
+            echo "uninstall claimed success with the port still held" >&2
+            exit 1
+          fi
+          if grep -il "flash" ~/.claude/settings.json ~/.gemini/settings.json ~/.codex/hooks.json; then
+            echo "these files still hold hooks after uninstall" >&2
+            exit 1
+          fi
+          kill "$stuck"
+          wait "$stuck" || true
           target/release/flash uninstall --purge
           if [ "$RUNNER_OS" = Windows ]; then
             if schtasks //Query //TN "Agent Flash" > /dev/null 2>&1; then

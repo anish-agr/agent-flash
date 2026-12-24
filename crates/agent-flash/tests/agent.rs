@@ -313,6 +313,51 @@ fn the_session_start_hook_and_version_1_verbs_reach_the_agent() {
     });
 }
 
+/// Runs the command `flash hooks` writes the way each tool does: as one string, through
+/// a shell, with the event on standard input.
+#[test]
+fn gemini_and_codex_hooks_deliver_through_a_shell() {
+    let agent = Agent::start("shell");
+    let shells: [(&str, &str, &str, &str, &[&str]); 2] = if cfg!(windows) {
+        [
+            ("gemini", "--settings", "AfterAgent", "powershell", &["-NoProfile", "-Command"]),
+            ("codex", "--file", "Stop", "cmd", &["/C"]),
+        ]
+    } else {
+        [("gemini", "--settings", "AfterAgent", "sh", &["-c"]), ("codex", "--file", "Stop", "sh", &["-c"])]
+    };
+    for (tool, flag, name, shell, shell_args) in shells {
+        let file = agent.home.join(format!("{tool}.json"));
+        assert!(agent.flash(&["hooks", tool, flag, file.to_str().unwrap()]).status.success());
+        let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let command = written["hooks"][name][0]["hooks"][0]["command"].as_str().unwrap();
+        let mut child = Command::new(shell)
+            .args(shell_args)
+            .arg(command)
+            .env("AGENT_FLASH_HOME", &agent.home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(event(name, tool).to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stdout.is_empty(), "{tool} would show this output: {output:?}");
+        agent.wait_for(tool, |a| a.journal().iter().any(|r| r.event == "Stop" && r.session.as_deref() == Some(tool)));
+    }
+}
+
+#[test]
+fn only_a_session_start_starts_a_stopped_agent() {
+    let mut agent = Agent::start("stopped");
+    agent.client().control(&Control::Quit).unwrap();
+    agent.child.wait().unwrap();
+    let hook = agent.flash_with_input(&["hook"], Some(&event("Stop", "s1").to_string()));
+    assert!(hook.status.success() && hook.stdout.is_empty());
+    thread::sleep(Duration::from_millis(500));
+    assert!(agent.client().health().is_err(), "a hook brought back an agent that was stopped on purpose");
+}
+
 #[test]
 fn a_second_agent_steps_aside() {
     let agent = Agent::start("single");

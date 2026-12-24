@@ -53,8 +53,13 @@ pub struct Client {
     token: Option<String>,
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
+/// The system accepts a loopback connection without waiting for the agent, so one that
+/// takes longer than this has nobody listening.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// A coding agent waits for its hook to exit. The event has already been sent by the
+/// time this runs, so a slow answer is not worth holding it up for.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Client {
     pub fn new(port: u16, token: Option<String>) -> Client {
@@ -99,7 +104,7 @@ impl Client {
     /// Delivers a hook payload the way Claude Code's HTTP hook does.
     pub fn forward_hook(&self, payload: &[u8], session: &str) -> Result<(), ClientError> {
         let headers = [(MARKER_HEADER, HOOK_VERSION), (SESSION_HEADER, session)];
-        let (status, body) = self.send("POST", INGRESS_PATH, Some(payload), &headers, REQUEST_TIMEOUT)?;
+        let (status, body) = self.send("POST", INGRESS_PATH, Some(payload), &headers, HOOK_TIMEOUT)?;
         if (200..300).contains(&status) { Ok(()) } else { Err(api_error(status, &body)) }
     }
 

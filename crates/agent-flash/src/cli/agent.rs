@@ -9,13 +9,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
-use flash_core::event::Attention;
+use flash_core::event::{Attention, HookEvent};
 use flash_core::settings::{self, LEGACY_SESSION_ENV_VAR, SESSION_ENV_VAR};
 
 use super::{Env, Outcome, agent_error};
 use crate::api::{Control, Health};
-use crate::client::ClientError;
-use crate::{paths, system};
+use crate::client::{Client, ClientError};
+use crate::{paths, store, system};
 
 #[derive(Subcommand)]
 pub enum AgentAction {
@@ -68,7 +68,7 @@ pub fn run(env: &Env, action: AgentAction) -> Outcome {
                 println!("{line}");
             }
         }
-        AgentAction::Ensure => deliver(env),
+        AgentAction::Ensure => ensure(env),
     }
     Ok(())
 }
@@ -133,8 +133,9 @@ pub fn stop(env: &Env) -> Result<bool, String> {
         }
     }
     client.control(&Control::Quit).map_err(agent_error)?;
-    wait_for(Duration::from_secs(6), || client.health().is_err().then_some(()))
-        .ok_or("the agent did not stop within six seconds")?;
+    // Long enough for a machine that is short of memory to page the agent back in.
+    wait_for(Duration::from_secs(20), || client.health().is_err().then_some(()))
+        .ok_or("the agent was asked to stop but was still running 20 seconds later")?;
     Ok(true)
 }
 
@@ -161,24 +162,40 @@ fn session_setting() -> String {
         .unwrap_or_default()
 }
 
-/// Delivers a hook event from standard input to the agent, starting the agent first
-/// if it is not already running. Claude Code's `SessionStart` hook runs this, and so
-/// does every Codex hook, because Codex runs a command per event rather than posting
-/// to an address.
+/// `flash agent ensure`, Claude Code's `SessionStart` hook: starts the agent if it is
+/// not running, whether or not an event came with it.
+fn ensure(env: &Env) {
+    if !deliver(env) && !settings::session_opted_out(&session_setting()) {
+        let _ = start(env);
+    }
+}
+
+/// Delivers a hook event from standard input to the agent. Every Gemini and Codex hook
+/// runs this, because both run a command per event rather than posting to an address.
+/// Returns whether standard input carried an event.
+///
+/// Only the start of a session starts the agent. Any other event that finds it stopped
+/// is dropped, so `flash agent stop` and `flash uninstall` hold while sessions are open.
 ///
 /// Whatever happens it prints nothing and succeeds: output would become part of the
 /// model's context, and a failure would appear in the transcript.
-pub fn deliver(env: &Env) {
-    let payload = hook_payload();
+pub fn deliver(env: &Env) -> bool {
+    let Some(payload) = hook_payload() else { return false };
     let session = session_setting();
     if settings::session_opted_out(&session) {
-        return;
+        return true;
     }
-    if start(env).is_ok()
-        && let Some(payload) = payload
+    // Sent without first asking who is listening, to save a round trip, so the token
+    // goes along only when the agent wants it on events.
+    let token = env.config.agent.remote.then(|| store::read_token(&env.paths.token_file())).flatten();
+    let sent = Client::new(env.port(), token).forward_hook(&payload, &session);
+    if matches!(sent, Err(ClientError::NotRunning))
+        && HookEvent::from_slice(&payload).is_ok_and(|event| event.name == "SessionStart")
+        && start(env).is_ok()
     {
         let _ = env.client().forward_hook(&payload, &session);
     }
+    true
 }
 
 /// A hook's JSON input, when standard input carries one. Reading gives up after two

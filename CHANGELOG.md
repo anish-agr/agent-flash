@@ -18,6 +18,28 @@ Notable changes to Agent Flash. The format follows
   brew install agent-flash
   ```
 
+- Gemini CLI and Codex start a process for every hook, about 75 ms each on Windows, so
+  their hooks no longer fire on ordinary tool calls. An approval in either shows as
+  waiting until the turn ends.
+- `flash hook` makes one request instead of two, and gives up on a stopped agent after
+  a quarter of a second instead of 0.8 seconds.
+- Only the start of a session starts the agent. Other Gemini CLI and Codex events used
+  to start it again after `flash agent stop`.
+- `flash hooks codex` merges into a `hooks.json` that holds other tools' hooks.
+  Before, it printed the entries to add by hand.
+
+### Fixed
+
+- Gemini CLI and Codex sessions flash. Both ignore the `args` that 3.0.0 wrote, so
+  their hooks ran `flash` with no command and no event ever arrived. `flash install`
+  replaces hooks that 3.0.0 added.
+- Gemini CLI's permission prompt raises the approval signal.
+- `flash uninstall` removes the hooks first, and carries on when a step fails. An agent
+  that was slow to stop used to end it early, with the hooks and the login item still
+  in place.
+- `flash uninstall` removes the hooks from Gemini CLI, from Codex, and from every
+  Claude Code settings file they were installed in, not only the current one.
+
 ## [3.0.0] - 2026-11-20
 
 ### Added

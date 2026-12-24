@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
 use flash_core::config;
-use flash_core::settings;
+use flash_core::settings::Host;
 
 use super::{Env, Outcome, agent, hooks, style};
 use crate::store::{self, State};
@@ -67,13 +67,20 @@ pub fn install(env: &Env, args: &InstallArgs) -> Outcome {
         false
     } else {
         let settings = paths::claude_settings();
-        let change = hooks::install(&settings, &flash, env.port(), settings::Host::default(), false)?;
+        let change = hooks::install(env, &settings, &flash, Host::ClaudeCode, false)?;
         let detail = if change.changed {
             format!("{} events in {}", change.added, paths::display(&settings))
         } else {
             format!("already current in {}", paths::display(&settings))
         };
         step("hooks", &detail);
+        for (path, result) in hooks::refresh_others(env, &flash) {
+            match result {
+                Ok(change) if change.changed => step("hooks", &format!("updated in {}", paths::display(&path))),
+                Ok(_) => {}
+                Err(e) => println!("{}", style::yellow(&format!("could not update {}: {e}", paths::display(&path)))),
+            }
+        }
         change.changed
     };
 
@@ -108,23 +115,38 @@ pub fn install(env: &Env, args: &InstallArgs) -> Outcome {
     Ok(())
 }
 
+/// Takes everything out that `install` put in. The hooks go first and the agent last:
+/// hooks that outlive the agent report an error on every event, while an agent that
+/// outlives its hooks does nothing. A step that fails is reported at the end and does
+/// not keep the ones after it from running.
 pub fn uninstall(env: &Env, args: &UninstallArgs) -> Outcome {
-    if agent::stop(env)? {
-        step("agent", "stopped");
-    }
-    let settings = paths::claude_settings();
-    match hooks::uninstall(&settings, false)? {
-        Some(change) if change.changed => {
-            step("hooks", &format!("removed {} from {}", change.removed, paths::display(&settings)));
+    let mut problems = Vec::new();
+    let mut removed = 0;
+    for (path, result) in hooks::uninstall_everywhere(env) {
+        match result {
+            Ok(0) => {}
+            Ok(n) => {
+                removed += n;
+                step("hooks", &format!("removed {n} from {}", paths::display(&path)));
+            }
+            Err(e) => problems.push(e),
         }
-        _ => step("hooks", "none were installed"),
     }
-    autostart::disable().map_err(|e| format!("could not stop the agent starting at login: {e}"))?;
-    step("at login", "no longer starts");
+    if removed == 0 && problems.is_empty() {
+        step("hooks", "none were installed");
+    }
+    match autostart::disable() {
+        Ok(()) => step("at login", "no longer starts"),
+        Err(e) => problems.push(format!("could not stop the agent starting at login: {e}")),
+    }
     if remove_desktop_toggle() {
         step("shortcut", "removed from the desktop");
     }
-    if args.purge {
+    let stopped = agent::stop(env);
+    if stopped == Ok(true) {
+        step("agent", "stopped");
+    }
+    if args.purge && stopped.is_ok() {
         // The data and config directories are the same folder today; an older Windows
         // install's folder is cleared as well.
         let mut targets = vec![env.paths.data_dir.clone()];
@@ -140,11 +162,18 @@ pub fn uninstall(env: &Env, args: &UninstallArgs) -> Outcome {
             match fs::remove_dir_all(dir) {
                 Ok(()) => step("data", &format!("deleted {}", paths::display(dir))),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("could not delete {}: {e}", dir.display())),
+                Err(e) => problems.push(format!("could not delete {}: {e}", dir.display())),
             }
         }
     }
+    if let Err(e) = stopped {
+        let kept = if args.purge { "; its data was kept, so run this again once it has" } else { "" };
+        problems.push(format!("{e}{kept}"));
+    }
     println!();
+    if !problems.is_empty() {
+        return Err(format!("the rest is uninstalled, but {}", problems.join("\n       and ")));
+    }
     println!("Agent Flash is uninstalled.");
     if let Ok(exe) = std::env::current_exe() {
         println!("{}", style::dim(&removal_hint(&exe)));

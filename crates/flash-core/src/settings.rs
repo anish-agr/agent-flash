@@ -44,15 +44,30 @@ pub const SUBSCRIPTIONS: &[(&str, Option<&str>)] = &[
 
 /// Every Gemini CLI event Agent Flash listens to, under Gemini's own names. Gemini
 /// publishes the mapping itself in `gemini hooks migrate`: `BeforeAgent` is Claude
-/// Code's `UserPromptSubmit`, `AfterAgent` its `Stop`, and so on. Only the tool
-/// events take a matcher, as Gemini's own examples show.
+/// Code's `UserPromptSubmit`, `AfterAgent` its `Stop`, and so on.
+///
+/// Gemini and Codex start a process for every hook they run, so neither list has an
+/// event that fires on each tool call. Gemini's two tool events match only the tool
+/// that asks the user something.
 pub const GEMINI_SUBSCRIPTIONS: &[(&str, Option<&str>)] = &[
     ("SessionStart", None),
     ("BeforeAgent", None),
-    ("BeforeTool", Some("*")),
-    ("AfterTool", Some("*")),
+    ("BeforeTool", Some("ask_user")),
+    ("AfterTool", Some("ask_user")),
     ("Notification", None),
     ("AfterAgent", None),
+    ("SessionEnd", None),
+];
+
+/// Every Codex event Agent Flash listens to. Codex has no equivalent of Claude Code's
+/// `AskUserQuestion` tool or of `StopFailure`, so it raises no question or error, and
+/// its `PermissionRequest` carries no tool call id for a later event to match, so an
+/// approval stays open until the turn ends.
+pub const CODEX_SUBSCRIPTIONS: &[(&str, Option<&str>)] = &[
+    ("SessionStart", None),
+    ("UserPromptSubmit", None),
+    ("PermissionRequest", None),
+    ("Stop", None),
     ("SessionEnd", None),
 ];
 
@@ -64,6 +79,7 @@ pub enum Host {
     #[default]
     ClaudeCode,
     Gemini,
+    Codex,
 }
 
 impl Host {
@@ -71,6 +87,7 @@ impl Host {
         match self {
             Host::ClaudeCode => SUBSCRIPTIONS,
             Host::Gemini => GEMINI_SUBSCRIPTIONS,
+            Host::Codex => CODEX_SUBSCRIPTIONS,
         }
     }
 }
@@ -272,11 +289,15 @@ fn desired_group(event: &str, matcher: Option<&str>, spec: &Install) -> Value {
     // event itself once the agent is listening.
     // A remote agent has nothing here to start, so it takes SessionStart over HTTP
     // like every other event.
-    // Gemini runs a command per event and drops anything else, so every one of its
-    // hooks runs `flash hook`, which starts the agent if it is down and hands the
-    // event over. Its timeout is in milliseconds, unlike Claude Code's seconds.
-    let hook = if spec.host == Host::Gemini {
-        json!({"type": "command", "command": spec.program, "args": ["hook"], "name": "agent-flash", "timeout": 10_000})
+    // Gemini and Codex run a command for every event and accept nothing else.
+    let hook = if spec.host != Host::ClaudeCode {
+        let command = shell_command(&spec.program, spec.host, cfg!(windows));
+        match spec.host {
+            // Milliseconds here, seconds in the other two.
+            Host::Gemini => json!({"type": "command", "command": command, "name": "agent-flash", "timeout": 10_000}),
+            // Codex allows a SessionEnd hook three seconds and warns about more.
+            _ => json!({"type": "command", "command": command, "timeout": if event == "SessionEnd" { 3 } else { 10 }}),
+        }
     } else if event == "SessionStart" && spec.remote.is_none() {
         json!({"type": "command", "command": spec.program, "args": ["agent", "ensure"], "timeout": 30})
     } else {
@@ -301,6 +322,20 @@ fn desired_group(event: &str, matcher: Option<&str>, spec: &Install) -> Value {
     }
     group.insert("hooks".into(), json!([hook]));
     Value::Object(group)
+}
+
+/// `flash hook` as one shell command line. Gemini and Codex hand `command` to a shell
+/// and ignore `args`, which only Claude Code reads, so the argument has to be in it.
+/// On Windows that shell is PowerShell for Gemini and cmd for Codex.
+fn shell_command(program: &str, host: Host, windows: bool) -> String {
+    let plain = program.chars().all(|c| c.is_alphanumeric() || "/:._-".contains(c) || (windows && c == '\\'));
+    let program = match (plain, windows, host) {
+        (true, ..) => program.to_owned(),
+        (false, true, Host::Gemini) => format!("& '{}'", program.replace('\'', "''")),
+        (false, true, _) => format!("\"{program}\""),
+        (false, false, _) => format!("'{}'", program.replace('\'', r"'\''")),
+    };
+    format!("{program} hook")
 }
 
 fn load(original: Option<&str>) -> Result<(Map<String, Value>, Value), SettingsError> {
@@ -365,48 +400,6 @@ fn finish(original: Option<&str>, before: Value, root: Map<String, Value>, remov
         text.push('\n');
     }
     Change { text, changed: true, removed, added }
-}
-
-/// Every Codex event Agent Flash listens to. Codex names them as Claude Code does,
-/// which is how its own bundled plugins write them, even though it spells the same
-/// events in kebab case inside a payload. It has no equivalent of Claude Code's
-/// `AskUserQuestion` tool or of `StopFailure`, so Codex drives the done and approval
-/// signals and the waits, but not question or error.
-pub const CODEX_EVENTS: &[&str] =
-    &["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"];
-
-/// A `hooks.json` for Codex, which runs a command per event rather than posting to
-/// an address: every event runs `flash hook`, which starts the agent if it is not up
-/// and hands the event over on standard input.
-///
-/// Codex's parser is strict about the shape, and it rejects the file outright over
-/// one bad entry: `command` is a string, not a list of arguments, and a byte order
-/// mark at the start counts as a parse error, so this is written as plain UTF-8.
-pub fn codex_hooks(program: &str) -> Value {
-    let mut events = Map::new();
-    for event in CODEX_EVENTS {
-        let hook = json!({"type": "command", "command": program, "args": ["hook"], "timeout": 30});
-        events.insert((*event).to_owned(), json!([{ "hooks": [hook] }]));
-    }
-    json!({ "hooks": Value::Object(events) })
-}
-
-/// Whether a `hooks.json` holds nothing but Agent Flash's own hooks, so replacing it
-/// outright loses nobody else's work.
-pub fn codex_hooks_are_only_ours(original: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(original.trim_start_matches('\u{feff}')) else {
-        return original.trim().is_empty();
-    };
-    let Some(events) = value.get("hooks").and_then(Value::as_object) else {
-        return value.as_object().is_some_and(Map::is_empty);
-    };
-    events.values().all(|groups| {
-        groups.as_array().is_some_and(|groups| {
-            groups.iter().all(|group| {
-                group.get("hooks").and_then(Value::as_array).is_some_and(|hooks| hooks.iter().all(is_flash_hook))
-            })
-        })
-    })
 }
 
 #[cfg(test)]
@@ -519,8 +512,15 @@ mod tests {
         // Every hook of ours runs `flash hook`, and Gemini counts its timeout in ms.
         let ours = &v["hooks"]["AfterAgent"][0]["hooks"][0];
         assert_eq!(ours["type"], "command");
-        assert_eq!(ours["args"], json!(["hook"]));
+        assert!(ours["command"].as_str().unwrap().ends_with(" hook"), "Gemini ignores args: {ours}");
+        assert!(ours["args"].is_null());
         assert_eq!(ours["timeout"], 10_000);
+        // A process per tool call is what made these hooks slow.
+        for event in ["BeforeTool", "AfterTool"] {
+            let groups = v["hooks"][event].as_array().unwrap();
+            let group = groups.iter().find(|g| g["hooks"][0]["name"] == "agent-flash").unwrap();
+            assert_eq!(group["matcher"], "ask_user");
+        }
         assert!(ours["url"].is_null(), "Gemini drops HTTP hooks, so it must not get one");
 
         // And taking them out again leaves the other tool untouched.
@@ -531,27 +531,40 @@ mod tests {
     }
 
     #[test]
-    fn codex_hooks_match_the_shape_codex_accepts() {
-        let v = codex_hooks(r"C:\bin\flash.exe");
-        let events = v["hooks"].as_object().expect("an object of events");
-        assert_eq!(events.len(), CODEX_EVENTS.len());
-        // Codex names events as Claude Code does, not in the kebab case it uses in a
-        // payload, and its own bundled plugins group hooks the same way.
-        // Stop is the finished-turn signal, and PermissionRequest the approval.
-        assert!(events.contains_key("Stop") && events.contains_key("PermissionRequest"));
-        let hook = &events["SessionStart"][0]["hooks"][0];
-        assert_eq!(hook["type"], "command");
-        // A list here is rejected outright: "invalid type: sequence, expected a string".
-        assert!(hook["command"].is_string());
-        assert_eq!(hook["args"], json!(["hook"]));
+    fn codex_hooks_merge_in_and_skip_tool_calls() {
+        // Version 3.0.0 wrote `args`, which Codex ignores, on every tool call.
+        let existing = r#"{"hooks": {"PostToolUse": [
+            {"hooks": [{"type": "command", "command": "C:\\bin\\flash.exe", "args": ["hook"], "timeout": 30}]},
+            {"hooks": [{"type": "command", "command": "other-tool"}]}
+        ]}}"#;
+        let spec = Install { host: Host::Codex, ..spec() };
+        let change = install(Some(existing), &spec).unwrap();
+        assert_eq!((change.removed, change.added), (1, CODEX_SUBSCRIPTIONS.len()));
+        let v = parse(&change.text);
+        assert_eq!(v["hooks"]["PostToolUse"], json!([{"hooks": [{"type": "command", "command": "other-tool"}]}]));
+        assert!(v["hooks"]["PreToolUse"].is_null());
+        let stop = &v["hooks"]["Stop"][0]["hooks"][0];
+        assert!(stop["command"].as_str().unwrap().ends_with(" hook") && stop["args"].is_null());
+        assert_eq!(uninstall(&change.text).unwrap().removed, CODEX_SUBSCRIPTIONS.len());
+    }
 
-        // Ours alone can be replaced; anything else is the user's to merge.
-        let ours = serde_json::to_string(&v).unwrap();
-        assert!(codex_hooks_are_only_ours(&ours));
-        assert!(codex_hooks_are_only_ours(""));
-        assert!(!codex_hooks_are_only_ours(
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify-send done"}]}]}}"#
-        ));
+    #[test]
+    fn shell_commands_quote_for_the_shell_that_runs_them() {
+        let spaced = r"C:\Users\a b\it's\flash.exe";
+        assert_eq!(shell_command(r"C:\bin\flash.exe", Host::Gemini, true), r"C:\bin\flash.exe hook");
+        assert_eq!(shell_command(spaced, Host::Gemini, true), r"& 'C:\Users\a b\it''s\flash.exe' hook");
+        assert_eq!(shell_command(spaced, Host::Codex, true), r#""C:\Users\a b\it's\flash.exe" hook"#);
+        assert_eq!(shell_command("/opt/a b/flash", Host::Codex, false), "'/opt/a b/flash' hook");
+        // Whatever the quoting, uninstall has to recognise the result as ours.
+        for (program, host, windows) in [
+            (r"C:\Users\a b\flash.exe", Host::Gemini, true),
+            (r"C:\Users\a b\flash.exe", Host::Codex, true),
+            ("/opt/a b/flash", Host::Gemini, false),
+            ("/opt/bin/flash", Host::Codex, false),
+        ] {
+            let command = shell_command(program, host, windows);
+            assert!(is_flash_hook(&json!({"type": "command", "command": command})), "{command}");
+        }
     }
 
     #[test]
