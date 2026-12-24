@@ -90,7 +90,9 @@ impl Envelope {
 
     /// Opacity at `t` milliseconds after the flash started, or `None` once finished.
     pub fn alpha(&self, t: u64) -> Option<f32> {
-        if let Some((at, from)) = self.dismissed {
+        if let Some((at, from)) = self.dismissed
+            && t >= at
+        {
             let d = (t.saturating_sub(at)) as f32 / self.timing.dismiss_fade_ms.max(1) as f32;
             return (d < 1.0).then(|| from * (1.0 - ease_out_cubic(d)));
         }
@@ -128,11 +130,21 @@ impl Envelope {
     }
 
     /// Starts fading out early because the user pressed a key, clicked or, for a
-    /// standby flash, moved the mouse. Ignored before [`Envelope::dismiss_floor`].
-    /// Returns whether the dismissal took effect.
+    /// standby flash, moved the mouse. Before [`Envelope::dismiss_floor`] an ordinary flash
+    /// ignores it, and a standby flash remembers it and ends at the floor. Returns whether
+    /// the flash is now on its way out.
     pub fn dismiss(&mut self, t: u64) -> bool {
-        if self.dismissed.is_some() || t < self.dismiss_floor() {
+        if self.dismissed.is_some() {
             return false;
+        }
+        let floor = self.dismiss_floor();
+        if t < floor {
+            // Whoever a standby flash waits for is here, so it ends once it has been up
+            // long enough rather than waiting for them to touch something again.
+            if self.timing.hold_until_input {
+                self.dismissed = Some((floor, self.peak));
+            }
+            return self.timing.hold_until_input;
         }
         match self.alpha(t) {
             Some(a) => {
@@ -319,9 +331,10 @@ mod tests {
         // would have lasted, so a hand already on the mouse cannot cut it short.
         let ordinary = u64::from(T.fade_in_ms + T.hold_ms + T.fade_out_ms);
         assert_eq!(ordinary, 1_050);
-        assert!(!e.dismiss(50), "a keystroke already in flight cannot hide it");
-        assert!(!e.dismiss(ordinary - 1), "nor a mouse move a moment too early");
-        assert!(e.dismiss(ordinary), "but from then on, any input clears it");
+        assert!(e.dismiss(80), "one early key press is enough to say somebody is here");
+        assert_eq!(e.alpha(81), Some(0.28), "but it does not cut the flash short");
+        assert_eq!(e.alpha(ordinary), Some(0.28));
+        assert_eq!(e.alpha(ordinary + 110), None, "and nothing more is needed to clear it");
 
         let mut e = Envelope::new(held, 0.28, false);
         assert!(e.dismiss(60_000));

@@ -44,6 +44,7 @@ pub struct Flash {
     pub min_interval_ms: u32,
     pub respect_reduce_motion: bool,
     pub skip_when_focused: Vec<String>,
+    pub skip_when_low_memory: bool,
     pub remind_after: Span,
 }
 
@@ -60,6 +61,7 @@ impl Default for Flash {
             min_interval_ms: 1_000,
             respect_reduce_motion: true,
             skip_when_focused: Vec::new(),
+            skip_when_low_memory: true,
             remind_after: Span::ZERO,
         }
     }
@@ -487,6 +489,9 @@ min_interval_ms = 1000
 respect_reduce_motion = true
 # Skip flashing while one of these applications is focused, e.g. ["WindowsTerminal"].
 skip_when_focused = []
+# Do not flash while the computer is almost out of memory. A flash can stick on the
+# screen then, because the agent has to be read back from disk to take it down.
+skip_when_low_memory = true
 # Flash again while Claude is still blocked on you after this long. "0" is off.
 remind_after = "0"
 

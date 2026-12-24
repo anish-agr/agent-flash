@@ -1,0 +1,27 @@
+{
+  "title": "Nothing is drawn while the computer is almost out of memory, and flashes come back by themselves",
+  "config": "[presence]\nstandby = true\ndigest_on_return = false\n",
+  "steps": [
+    { "at": "0s", "hook": { "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/work/app" } },
+    {
+      "at": "1m",
+      "low_memory": true,
+      "hook": { "hook_event_name": "Stop", "session_id": "s1", "cwd": "/work/app" },
+      "expect": ["suppressed low_memory"]
+    },
+    {
+      "at": "2m",
+      "note": "Memory is back, and nothing had to be switched on again",
+      "hook": { "hook_event_name": "Stop", "session_id": "s1", "cwd": "/work/app" },
+      "expect": ["flash done"]
+    },
+    {
+      "at": "20m",
+      "idle": "18m",
+      "low_memory": true,
+      "note": "Away: no standby flash, but the notification still goes out",
+      "hook": { "hook_event_name": "Stop", "session_id": "s1", "cwd": "/work/app" },
+      "expect": ["notify done"]
+    }
+  ]
+}

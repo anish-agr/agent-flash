@@ -222,6 +222,6 @@ Records have these fields, and omit the ones that do not apply:
 | `project`, `path` | The project folder name, and the full path when `journal.store_paths` is on |
 | `tool`, `source` | The tool a wait was for; what raised an API signal |
 | `delivered` | How it reached you: `flash`, `notify`, `push`, `digest` |
-| `suppressed` | Why it did not: `disabled`, `paused`, `muted`, `signal_off`, `background`, `duplicate`, `quiet_hours`, `focused` |
+| `suppressed` | Why it did not: `disabled`, `paused`, `muted`, `signal_off`, `background`, `duplicate`, `quiet_hours`, `focused`, `low_memory` |
 | `waited_ms` | On the record that ends a wait, how long Claude was blocked |
 | `detail` | Extra context, such as a pause's length or what a return digest summarised |

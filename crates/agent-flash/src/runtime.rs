@@ -248,6 +248,7 @@ impl Runtime {
             utc_offset_min: system::utc_offset_minutes(),
             idle_ms: self.probe.idle_ms().unwrap_or(0),
             focused_app: if wants_focus { self.probe.focused_app() } else { None },
+            low_memory: self.engine.config().flash.skip_when_low_memory && system::low_memory(),
         }
     }
 

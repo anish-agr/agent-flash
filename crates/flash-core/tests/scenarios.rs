@@ -43,6 +43,8 @@ struct Step {
     #[serde(default)]
     focused: Option<String>,
     #[serde(default)]
+    low_memory: bool,
+    #[serde(default)]
     hook: Option<Value>,
     #[serde(default)]
     signal: Option<Value>,
@@ -85,8 +87,18 @@ fn every_scenario_holds() {
     // The specification must exercise every outcome the engine can produce.
     let mut required: Vec<String> = Attention::ALL.iter().map(|k| format!("flash {k}")).collect();
     required.extend(
-        ["disabled", "paused", "muted", "signal_off", "background", "duplicate", "quiet_hours", "focused"]
-            .map(|r| format!("suppressed {r}")),
+        [
+            "disabled",
+            "paused",
+            "muted",
+            "signal_off",
+            "background",
+            "duplicate",
+            "quiet_hours",
+            "focused",
+            "low_memory",
+        ]
+        .map(|r| format!("suppressed {r}")),
     );
     required.extend(["notify approval".to_owned(), "push approval".to_owned()]);
     let missing: Vec<&String> = required.iter().filter(|r| !seen.contains(*r)).collect();
@@ -125,6 +137,7 @@ fn run(path: &Path, seen: &mut BTreeSet<String>) -> Result<(), String> {
             utc_offset_min: scenario.utc_offset_min,
             idle_ms: idle,
             focused_app: step.focused.clone(),
+            low_memory: step.low_memory,
         };
         let input = input_for(step).map_err(|e| format!("{label}: {e}"))?;
         let actions = engine.handle(input, &ctx);

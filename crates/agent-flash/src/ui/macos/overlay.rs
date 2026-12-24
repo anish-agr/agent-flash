@@ -20,6 +20,8 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSSize;
 
+use crate::system;
+
 use super::probe;
 
 /// Width of the painted wash. It is a smooth gradient, so the window server scaling
@@ -32,6 +34,7 @@ pub struct Overlay {
     started: Instant,
     /// Strength the windows are currently showing.
     applied: f32,
+    skip_when_low_memory: bool,
 }
 
 impl Overlay {
@@ -54,11 +57,16 @@ impl Overlay {
             envelope: Envelope::new(spec.timing, spec.opacity, reduce_motion),
             started: Instant::now(),
             applied: 0.0,
+            skip_when_low_memory: spec.skip_when_low_memory,
         })
     }
 
-    /// Draws the next frame. Returns false once the flash has finished.
+    /// Draws the next frame. Returns false once the flash has finished, or when one that
+    /// is being held should make way because memory has run short.
     pub fn frame(&mut self) -> bool {
+        if self.skip_when_low_memory && self.holding() && system::low_memory() {
+            return false;
+        }
         let elapsed = self.started.elapsed();
         let t = elapsed.as_millis() as u64;
         if user_acted_within(elapsed.as_secs_f64(), self.envelope.timing().hold_until_input) {

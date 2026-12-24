@@ -41,6 +41,8 @@ pub struct Context {
     pub idle_ms: u64,
     /// Name of the application that owns the focused window, when known.
     pub focused_app: Option<String>,
+    /// The system is close to running out of memory.
+    pub low_memory: bool,
 }
 
 impl Context {
@@ -84,6 +86,8 @@ pub struct FlashSpec {
     pub respect_reduce_motion: bool,
     /// Play this signal's system sound as the flash starts.
     pub sound: bool,
+    /// Take a held flash down if the system runs short of memory.
+    pub skip_when_low_memory: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -529,7 +533,7 @@ impl Engine {
             // Standby holds the flash on screen rather than playing it to an empty
             // chair. It clears on the first key or mouse move, so coming back to the
             // desk both reveals the signal and dismisses it.
-            if self.config.presence.standby && !self.focused_skip(ctx) {
+            if self.config.presence.standby && self.held_off(ctx).is_none() {
                 let spec = FlashSpec { timing: self.config.flash.standby_timing(), ..self.flash_spec(kind, style) };
                 if self.request_flash(spec, ctx, out) != Requested::Covered {
                     outcome.delivered.push(Channel::Flash);
@@ -546,8 +550,8 @@ impl Engine {
             }
             return outcome;
         }
-        if self.focused_skip(ctx) {
-            outcome.suppressed = Some(Reason::Focused);
+        if let Some(reason) = self.held_off(ctx) {
+            outcome.suppressed = Some(reason);
             return outcome;
         }
         let spec = self.flash_spec(kind, style);
@@ -592,7 +596,7 @@ impl Engine {
             return;
         }
         let Some(deferred) = self.deferred.take() else { return };
-        if !self.enabled || self.paused(ctx) || self.quiet(ctx) || self.away || self.focused_skip(ctx) {
+        if !self.enabled || self.paused(ctx) || self.quiet(ctx) || self.away || self.held_off(ctx).is_some() {
             return;
         }
         self.last_flash = Some((ctx.now_ms, deferred.spec.kind));
@@ -633,7 +637,7 @@ impl Engine {
             || !self.enabled
             || self.paused(ctx)
             || self.quiet(ctx)
-            || self.focused_skip(ctx)
+            || self.held_off(ctx).is_some()
         {
             return;
         }
@@ -660,7 +664,13 @@ impl Engine {
         let every = self.config.flash.remind_after.ms();
         // Returning early leaves each wait's reminder due, so it flashes once nothing
         // stands in the way.
-        if every == 0 || self.away || !self.enabled || self.paused(ctx) || self.quiet(ctx) || self.focused_skip(ctx) {
+        if every == 0
+            || self.away
+            || !self.enabled
+            || self.paused(ctx)
+            || self.quiet(ctx)
+            || self.held_off(ctx).is_some()
+        {
             return;
         }
         let now = ctx.now_ms;
@@ -780,6 +790,14 @@ impl Engine {
         self.config.quiet_hours.window().is_some_and(|(start, end)| time::in_window(ctx.local_clock(), start, end))
     }
 
+    /// Why nothing may be drawn over the screen right now, if anything.
+    fn held_off(&self, ctx: &Context) -> Option<Reason> {
+        if ctx.low_memory && self.config.flash.skip_when_low_memory {
+            return Some(Reason::LowMemory);
+        }
+        self.focused_skip(ctx).then_some(Reason::Focused)
+    }
+
     fn focused_skip(&self, ctx: &Context) -> bool {
         let Some(app) = ctx.focused_app.as_deref() else { return false };
         let app = strip_exe(app.trim());
@@ -797,6 +815,7 @@ impl Engine {
             timing: f.timing(),
             respect_reduce_motion: f.respect_reduce_motion,
             sound: style.sound,
+            skip_when_low_memory: f.skip_when_low_memory,
         }
     }
 

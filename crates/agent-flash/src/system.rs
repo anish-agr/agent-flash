@@ -34,6 +34,44 @@ fn fill_random(buf: &mut [u8]) -> io::Result<()> {
     std::fs::File::open("/dev/urandom")?.read_exact(buf)
 }
 
+/// Whether the computer is close to running out of memory: under a twentieth of it left
+/// on Windows, and what the system itself calls critical on macOS. One system call that
+/// reads a counter, so it costs microseconds.
+#[cfg(windows)]
+pub fn low_memory() -> bool {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data, passed with its size as the call requires.
+    unsafe {
+        let mut memory: MEMORYSTATUSEX = std::mem::zeroed();
+        memory.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        GlobalMemoryStatusEx(&mut memory) != 0 && memory.ullAvailPhys < memory.ullTotalPhys / 20
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn low_memory() -> bool {
+    const CRITICAL: libc::c_int = 4;
+    let mut level: libc::c_int = 0;
+    let mut size = size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, and `level` is as large as `size` says.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&raw mut level).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    result == 0 && level >= CRITICAL
+}
+
+/// Nothing is drawn on Linux, so there is nothing to hold back.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn low_memory() -> bool {
+    false
+}
+
 /// The local offset from UTC at this moment, in minutes.
 #[cfg(windows)]
 pub fn utc_offset_minutes() -> i32 {

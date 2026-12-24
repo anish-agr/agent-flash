@@ -78,6 +78,7 @@ seconds or minutes.
 | `min_interval_ms` | `1000` | Flashes never start closer together than this, from 334 to 60000 |
 | `respect_reduce_motion` | `true` | Use short cross-fades when the system asks for reduced motion |
 | `skip_when_focused` | `[]` | Applications that suppress flashes while focused, such as `"WindowsTerminal"`, `"Code"` or `"iTerm2"`. Case and a trailing `.exe` are ignored |
+| `skip_when_low_memory` | `true` | Hold flashes back while the computer is almost out of memory: under 5% free on Windows, or critical memory pressure on macOS. A flash can stick on the screen then. Flashes come back by themselves once memory frees up, and `flash log` shows the ones held back |
 | `remind_after` | `"0"` | Flash again after this long while Claude is still blocked on you; `"0"` is off |
 
 ## `[signals.done]`, `[signals.question]`, `[signals.approval]`, `[signals.error]`
@@ -131,8 +132,7 @@ without that floor the flash would be gone before they had read it.
 It is the signal's own colour and opacity, so a held flash is a tint you can read
 and work through rather than a cover over the screen, and the overlay ignores the
 mouse as always. `notify_when_away` and `push` are unchanged by it: turn them on as
-well if you want the notification too. `flash log` writes a held flash as
-`standby approval` rather than `flash approval`.
+well if you want the notification too.
 
 To try it without waiting to go idle, drop the threshold for a minute:
 

@@ -1,10 +1,9 @@
 //! The flash itself: a layered, click-through, topmost window on every monitor.
 //!
-//! Each window's pixels are painted once, with the shape in per-pixel alpha. The fade
-//! then only changes the window's overall opacity through `UpdateLayeredWindow`,
+//! Each window's pixels are painted once, with the shape in per-pixel alpha, handed to
+//! the system and freed. The fade then only changes the window's overall opacity through `UpdateLayeredWindow`,
 //! which the compositor applies without repainting anything.
 
-use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -13,8 +12,8 @@ use flash_core::render::{self, ByteOrder, Envelope};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HBITMAP,
-    HDC, HGDIOBJ, HMONITOR, MONITORINFO, ReleaseDC, SelectObject,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC,
+    HMONITOR, MONITORINFO, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
@@ -26,6 +25,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 
+use crate::system;
+
 use super::{leak_wide, probe};
 
 pub struct Overlay {
@@ -35,6 +36,7 @@ pub struct Overlay {
     input: InputWatch,
     /// Strength the windows are currently showing.
     applied: f32,
+    skip_when_low_memory: bool,
 }
 
 impl Overlay {
@@ -55,8 +57,8 @@ impl Overlay {
             started: Instant::now(),
             input: InputWatch::start(spec.timing.hold_until_input),
             applied: 0.0,
+            skip_when_low_memory: spec.skip_when_low_memory,
         };
-        overlay.apply(0.0);
         for window in &overlay.windows {
             // SAFETY: our own window; showing it without activation leaves focus alone.
             unsafe { ShowWindow(window.hwnd, SW_SHOWNOACTIVATE) };
@@ -64,8 +66,12 @@ impl Overlay {
         Some(overlay)
     }
 
-    /// Draws the next frame. Returns false once the flash has finished.
+    /// Draws the next frame. Returns false once the flash has finished, or when one that
+    /// is being held should make way because memory has run short.
     pub fn frame(&mut self) -> bool {
+        if self.skip_when_low_memory && self.holding() && system::low_memory() {
+            return false;
+        }
         let t = self.started.elapsed().as_millis() as u64;
         if self.input.user_acted() {
             self.envelope.dismiss(t);
@@ -90,27 +96,24 @@ impl Overlay {
     }
 
     fn apply(&self, alpha: f32) {
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
         for window in &self.windows {
-            window.update(&blend);
+            window.fade(alpha);
         }
     }
 }
 
-/// One monitor's window with the bitmap that holds its pixels.
+fn blend(alpha: f32) -> BLENDFUNCTION {
+    BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    }
+}
+
+/// One monitor's window. The system keeps the picture; this holds none of it.
 struct Layered {
     hwnd: HWND,
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-    origin: POINT,
-    size: SIZE,
-    painted: Cell<bool>,
 }
 
 impl Layered {
@@ -171,61 +174,36 @@ impl Layered {
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), w * h * 4);
             render::paint(pixels, w, h, spec.color, spec.style, spec.vignette, ByteOrder::Bgra);
             let previous = SelectObject(dc, bitmap);
-            Some(Layered {
-                hwnd,
-                dc,
-                bitmap,
-                previous,
-                origin: POINT { x: rect.left, y: rect.top },
-                size: SIZE { cx: width, cy: height },
-                painted: Cell::new(false),
-            })
+            let (origin, source) = (POINT { x: rect.left, y: rect.top }, POINT { x: 0, y: 0 });
+            let size = SIZE { cx: width, cy: height };
+            let none = std::ptr::null_mut();
+            let handed_over = UpdateLayeredWindow(hwnd, none, &origin, &size, dc, &source, 0, &blend(0.0), ULW_ALPHA);
+            // The window has its own copy now, and this one is as big as the screen.
+            SelectObject(dc, previous);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            if handed_over == 0 {
+                DestroyWindow(hwnd);
+                return None;
+            }
+            Some(Layered { hwnd })
         }
     }
 
-    fn update(&self, blend: &BLENDFUNCTION) {
-        let source = POINT { x: 0, y: 0 };
-        // SAFETY: all handles belong to this window. The first call hands over the
-        // pixels; later calls pass no source and change only the opacity.
+    /// Changes only the opacity; no source means the picture stays as it is.
+    fn fade(&self, alpha: f32) {
+        let (none, source) = (std::ptr::null_mut(), std::ptr::null());
+        // SAFETY: the window is ours and alive.
         unsafe {
-            if self.painted.replace(true) {
-                UpdateLayeredWindow(
-                    self.hwnd,
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    0,
-                    blend,
-                    ULW_ALPHA,
-                );
-            } else {
-                UpdateLayeredWindow(
-                    self.hwnd,
-                    std::ptr::null_mut(),
-                    &self.origin,
-                    &self.size,
-                    self.dc,
-                    &source,
-                    0,
-                    blend,
-                    ULW_ALPHA,
-                );
-            }
-        }
+            UpdateLayeredWindow(self.hwnd, none, source, std::ptr::null(), none, source, 0, &blend(alpha), ULW_ALPHA)
+        };
     }
 }
 
 impl Drop for Layered {
     fn drop(&mut self) {
-        // SAFETY: releases exactly what `create` acquired, once.
-        unsafe {
-            DestroyWindow(self.hwnd);
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
+        // SAFETY: destroys the window `create` made, once.
+        unsafe { DestroyWindow(self.hwnd) };
     }
 }
 

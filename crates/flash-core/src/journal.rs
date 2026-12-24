@@ -31,6 +31,7 @@ pub enum Reason {
     Duplicate,
     QuietHours,
     Focused,
+    LowMemory,
 }
 
 impl Channel {
@@ -56,6 +57,7 @@ impl Reason {
             Reason::Duplicate => "duplicate",
             Reason::QuietHours => "quiet_hours",
             Reason::Focused => "focused",
+            Reason::LowMemory => "low_memory",
         }
     }
 
@@ -69,6 +71,7 @@ impl Reason {
             Reason::Duplicate => "duplicate of a wait already signalled",
             Reason::QuietHours => "quiet hours",
             Reason::Focused => "focused application",
+            Reason::LowMemory => "low memory",
         }
     }
 }
