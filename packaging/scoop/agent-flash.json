@@ -1,12 +1,12 @@
 {
-    "version": "3.0.0",
+    "version": "3.1.0",
     "description": "Screen flashes when your coding agent finishes, asks, needs approval or fails",
     "homepage": "https://github.com/anish-agr/agent-flash",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/anish-agr/agent-flash/releases/download/v3.0.0/agent-flash-windows-x64.zip",
-            "hash": "a783bcbf20119bd0623533be38721cddc14ee606d95b716060bcf8168291fdeb"
+            "url": "https://github.com/anish-agr/agent-flash/releases/download/v3.1.0/agent-flash-windows-x64.zip",
+            "hash": "0ee4600172fc0a5696e3bbc34c6bb56c925d2ce989be774cdbe9ff6a7190ccd1"
         }
     },
     "bin": "flash.exe",
