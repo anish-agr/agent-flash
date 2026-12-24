@@ -1,5 +1,5 @@
-//! `flash hooks`: Agent Flash's entries in the settings of Claude Code, Gemini CLI and
-//! Codex.
+//! `flash hooks`: Agent Flash's entries in the settings of Claude Code, Gemini CLI, Codex
+//! and Antigravity.
 
 use std::fs;
 use std::io;
@@ -49,6 +49,15 @@ pub enum HooksAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Add Agent Flash's hooks to Antigravity, so its sessions flash as well
+    Antigravity {
+        /// A hooks file other than ~/.gemini/config/hooks.json
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Print the result instead of writing it
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Add Agent Flash's hooks to Codex, so Codex sessions flash as well
     Codex {
         /// A hooks file other than ~/.codex/hooks.json
@@ -79,6 +88,9 @@ pub fn run(env: &Env, action: HooksAction) -> Outcome {
         HooksAction::Remote { host } => remote(env, &host)?,
         HooksAction::Gemini { settings, dry_run } => {
             add(env, settings.unwrap_or_else(paths::gemini_settings), Host::Gemini, dry_run)?;
+        }
+        HooksAction::Antigravity { file, dry_run } => {
+            add(env, file.unwrap_or_else(paths::antigravity_hooks), Host::Antigravity, dry_run)?;
         }
         HooksAction::Codex { file, dry_run } => {
             if add(env, file.unwrap_or_else(paths::codex_hooks), Host::Codex, dry_run)? {
@@ -139,10 +151,15 @@ pub fn install(env: &Env, path: &Path, program: &Path, host: Host, dry_run: bool
     Ok(change)
 }
 
-/// Brings hooks an earlier version put in Gemini CLI or Codex up to date. A tool that
+/// Brings the hooks in Gemini CLI, Codex and Antigravity up to date with this version. A tool that
 /// has none of ours is left alone.
 pub fn refresh_others(env: &Env, program: &Path) -> Vec<(PathBuf, Result<Change, String>)> {
-    [(paths::gemini_settings(), Host::Gemini), (paths::codex_hooks(), Host::Codex)]
+    let others = [
+        (paths::gemini_settings(), Host::Gemini),
+        (paths::codex_hooks(), Host::Codex),
+        (paths::antigravity_hooks(), Host::Antigravity),
+    ];
+    others
         .into_iter()
         .filter(|(path, _)| matches!(uninstall(path, true), Ok(Some(change)) if change.removed > 0))
         .map(|(path, host)| {
@@ -174,6 +191,7 @@ pub fn uninstall_everywhere(env: &Env) -> Vec<(PathBuf, Result<usize, String>)> 
         paths::home().join(".claude").join("settings.json"),
         paths::gemini_settings(),
         paths::codex_hooks(),
+        paths::antigravity_hooks(),
     ];
     files.extend(fs::read_to_string(record(env)).unwrap_or_default().lines().map(PathBuf::from));
     let results = uninstall_from(files);

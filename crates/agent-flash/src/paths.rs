@@ -190,6 +190,11 @@ pub fn gemini_settings() -> PathBuf {
     }
 }
 
+/// Antigravity's user-level `hooks.json`, shared by its app, IDE and command line.
+pub fn antigravity_hooks() -> PathBuf {
+    home().join(".gemini").join("config").join("hooks.json")
+}
+
 /// Codex's `hooks.json`, where its own hooks live.
 pub fn codex_hooks() -> PathBuf {
     match env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {

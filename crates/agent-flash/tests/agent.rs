@@ -316,34 +316,41 @@ fn the_session_start_hook_and_version_1_verbs_reach_the_agent() {
 /// Runs the command `flash hooks` writes the way each tool does: as one string, through
 /// a shell, with the event on standard input.
 #[test]
-fn gemini_and_codex_hooks_deliver_through_a_shell() {
+fn command_hooks_deliver_through_a_shell() {
     let agent = Agent::start("shell");
-    let shells: [(&str, &str, &str, &str, &[&str]); 2] = if cfg!(windows) {
-        [
-            ("gemini", "--settings", "AfterAgent", "powershell", &["-NoProfile", "-Command"]),
-            ("codex", "--file", "Stop", "cmd", &["/C"]),
-        ]
+    let (powershell, cmd): (&[&str], &[&str]) = if cfg!(windows) {
+        (&["powershell", "-NoProfile", "-Command"], &["cmd", "/C"])
     } else {
-        [("gemini", "--settings", "AfterAgent", "sh", &["-c"]), ("codex", "--file", "Stop", "sh", &["-c"])]
+        (&["sh", "-c"], &["sh", "-c"])
     };
-    for (tool, flag, name, shell, shell_args) in shells {
+    // As the Antigravity IDE sends it, without the name of the event.
+    let antigravity = json!({"conversationId": "antigravity", "workspacePaths": ["/work/app"],
+                             "terminationReason": "NO_TOOL_CALL", "fullyIdle": true});
+    for (tool, flag, command_at, shell, payload, answer) in [
+        ("gemini", "--settings", "/hooks/AfterAgent/0/hooks/0/command", powershell, event("AfterAgent", "gemini"), ""),
+        ("codex", "--file", "/hooks/Stop/0/hooks/0/command", cmd, event("Stop", "codex"), ""),
+        ("antigravity", "--file", "/agent-flash/Stop/0/command", cmd, antigravity, "{}"),
+    ] {
         let file = agent.home.join(format!("{tool}.json"));
         assert!(agent.flash(&["hooks", tool, flag, file.to_str().unwrap()]).status.success());
         let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        let command = written["hooks"][name][0]["hooks"][0]["command"].as_str().unwrap();
-        let mut child = Command::new(shell)
-            .args(shell_args)
-            .arg(command)
+        let mut child = Command::new(shell[0])
+            .args(&shell[1..])
+            .arg(written.pointer(command_at).unwrap().as_str().unwrap())
             .env("AGENT_FLASH_HOME", &agent.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(event(name, tool).to_string().as_bytes()).unwrap();
+        child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success() && output.stdout.is_empty(), "{tool} would show this output: {output:?}");
-        agent.wait_for(tool, |a| a.journal().iter().any(|r| r.event == "Stop" && r.session.as_deref() == Some(tool)));
+        assert!(output.status.success(), "{tool}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), answer, "{tool} reads what a hook prints");
+        let short = &tool[..tool.len().min(8)];
+        agent.wait_for(tool, |a| {
+            a.journal().iter().any(|r| r.event == "Stop" && r.session.as_deref().is_some_and(|s| s.starts_with(short)))
+        });
     }
 }
 

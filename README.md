@@ -182,8 +182,8 @@ Control; see [Troubleshooting](#troubleshooting).
 flash uninstall
 ```
 
-This removes the hooks from Claude Code, Gemini CLI, and Codex, removes the login
-item, and stops the agent. Add `--purge` to
+This removes the hooks from Claude Code, Gemini CLI, Codex, and Antigravity, removes
+the login item, and stops the agent. Add `--purge` to
 delete the settings, the journal and the saved state as well. The programs stay. If
 Homebrew or Scoop installed them, remove them with `brew uninstall agent-flash` or
 `scoop uninstall agent-flash`; otherwise delete them. On Windows:
@@ -348,6 +348,19 @@ ours out again, and so does `flash hooks uninstall --settings
 A finished turn, a question, and a permission prompt each flash. Gemini starts a new
 process for every hook it runs, so none of these hooks fires on ordinary tool calls.
 Because of that, an approval shows as waiting in `flash status` until the turn ends.
+
+### Antigravity
+
+The app, the IDE, and the `agy` command line share one hooks file:
+
+```bash
+flash hooks antigravity
+```
+
+This adds a group named `agent-flash` to `~/.gemini/config/hooks.json` and leaves the
+other groups alone. A finished turn, a failed turn, and a question each flash. A turn
+you cancel, or one that still has background work running, does not. Antigravity has no
+hook for a permission prompt, so approvals do not flash.
 
 ### Codex
 

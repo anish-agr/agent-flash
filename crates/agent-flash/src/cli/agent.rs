@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use clap::Subcommand;
 use flash_core::event::{Attention, HookEvent};
 use flash_core::settings::{self, LEGACY_SESSION_ENV_VAR, SESSION_ENV_VAR};
+use serde_json::Value;
 
 use super::{Env, Outcome, agent_error};
 use crate::api::{Control, Health};
@@ -165,22 +166,34 @@ fn session_setting() -> String {
 /// `flash agent ensure`, Claude Code's `SessionStart` hook: starts the agent if it is
 /// not running, whether or not an event came with it.
 fn ensure(env: &Env) {
-    if !deliver(env) && !settings::session_opted_out(&session_setting()) {
+    if !deliver(env, None) && !settings::session_opted_out(&session_setting()) {
         let _ = start(env);
     }
 }
 
-/// Delivers a hook event from standard input to the agent. Every Gemini and Codex hook
-/// runs this, because both run a command per event rather than posting to an address.
+/// Delivers a hook event from standard input to the agent. Every Gemini, Codex and
+/// Antigravity hook runs this, because they run a command per event rather than posting
+/// to an address.
 /// Returns whether standard input carried an event.
 ///
 /// Only the start of a session starts the agent. Any other event that finds it stopped
 /// is dropped, so `flash agent stop` and `flash uninstall` hold while sessions are open.
 ///
-/// Whatever happens it prints nothing and succeeds: output would become part of the
-/// model's context, and a failure would appear in the transcript.
-pub fn deliver(env: &Env) -> bool {
-    let Some(payload) = hook_payload() else { return false };
+/// Whatever happens it succeeds and prints nothing, except the empty JSON object that
+/// Antigravity expects: output would become part of the model's context, and a failure
+/// would appear in the transcript.
+pub fn deliver(env: &Env, named: Option<&str>) -> bool {
+    let Some(mut payload) = hook_payload() else { return false };
+    if let Some(name) = named
+        && let Ok(Value::Object(mut fields)) = serde_json::from_slice(&payload)
+    {
+        fields.entry("hookEventName").or_insert_with(|| name.into());
+        payload = Value::Object(fields).to_string().into_bytes();
+    }
+    let event = HookEvent::from_slice(&payload).ok();
+    if event.as_ref().is_some_and(|event| event.antigravity) {
+        println!("{{}}");
+    }
     let session = session_setting();
     if settings::session_opted_out(&session) {
         return true;
@@ -190,7 +203,7 @@ pub fn deliver(env: &Env) -> bool {
     let token = env.config.agent.remote.then(|| store::read_token(&env.paths.token_file())).flatten();
     let sent = Client::new(env.port(), token).forward_hook(&payload, &session);
     if matches!(sent, Err(ClientError::NotRunning))
-        && HookEvent::from_slice(&payload).is_ok_and(|event| event.name == "SessionStart")
+        && event.is_some_and(|event| event.name == "SessionStart")
         && start(env).is_ok()
     {
         let _ = env.client().forward_hook(&payload, &session);

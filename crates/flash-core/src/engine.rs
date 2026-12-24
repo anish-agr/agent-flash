@@ -346,6 +346,12 @@ impl Engine {
             return;
         }
         self.touch(ev, ctx);
+        // Antigravity never says that a prompt was typed, but it does tell a conversation
+        // somebody opened from one that a subagent runs.
+        if ev.antigravity && ev.agent_id.is_none() {
+            self.interactive.insert(ev.session_id.clone(), ctx.unix_ms);
+            out.push(Action::SessionsChanged);
+        }
         match effect {
             Effect::Prompted => {
                 self.resolve(ev, ctx, out, |_| true);
@@ -860,6 +866,7 @@ mod tests {
             tool_use_id: None,
             notification_type: None,
             agent_id: None,
+            antigravity: false,
         }
     }
 

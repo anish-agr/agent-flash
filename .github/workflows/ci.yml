@@ -156,6 +156,7 @@ jobs:
           fi
           target/release/flash hooks gemini
           target/release/flash hooks codex
+          target/release/flash hooks antigravity
           # Uninstalling must take every hook out even when the agent will not stop, so
           # something that never answers takes its place on the port.
           target/release/flash agent stop
@@ -167,7 +168,7 @@ jobs:
             echo "uninstall claimed success with the port still held" >&2
             exit 1
           fi
-          if grep -il "flash" ~/.claude/settings.json ~/.gemini/settings.json ~/.codex/hooks.json; then
+          if grep -il "flash" ~/.claude/settings.json ~/.gemini/settings.json ~/.codex/hooks.json ~/.gemini/config/hooks.json; then
             echo "these files still hold hooks after uninstall" >&2
             exit 1
           fi

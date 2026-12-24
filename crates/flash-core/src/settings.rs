@@ -71,6 +71,19 @@ pub const CODEX_SUBSCRIPTIONS: &[(&str, Option<&str>)] = &[
     ("SessionEnd", None),
 ];
 
+/// Every Antigravity event Agent Flash listens to. `PreInvocation` runs before every
+/// call to the model, so it is left out for the same reason as the tool calls above.
+/// Antigravity has no event for a permission prompt.
+pub const ANTIGRAVITY_SUBSCRIPTIONS: &[(&str, Option<&str>)] = &[
+    ("SessionStart", None),
+    ("PreToolUse", Some("ask_question")),
+    ("PostToolUse", Some("ask_question")),
+    ("Stop", None),
+];
+
+/// Antigravity groups hooks by the tool they belong to; this is our group.
+const ANTIGRAVITY_GROUP: &str = "agent-flash";
+
 /// Which agent's settings file is being written. They share the shape of the `hooks`
 /// object, so the merging is the same, but they name events differently and only
 /// Claude Code accepts an HTTP hook.
@@ -80,6 +93,7 @@ pub enum Host {
     ClaudeCode,
     Gemini,
     Codex,
+    Antigravity,
 }
 
 impl Host {
@@ -88,6 +102,7 @@ impl Host {
             Host::ClaudeCode => SUBSCRIPTIONS,
             Host::Gemini => GEMINI_SUBSCRIPTIONS,
             Host::Codex => CODEX_SUBSCRIPTIONS,
+            Host::Antigravity => ANTIGRAVITY_SUBSCRIPTIONS,
         }
     }
 }
@@ -177,6 +192,19 @@ impl Inspection {
 
 pub fn install(original: Option<&str>, spec: &Install) -> Result<Change, SettingsError> {
     let (mut root, before) = load(original)?;
+    if spec.host == Host::Antigravity {
+        let removed = remove_antigravity_group(&mut root);
+        let mut events = Map::new();
+        for (event, matcher) in spec.host.subscriptions() {
+            let group = desired_group(event, *matcher, spec);
+            // Only the tool events nest their hooks under a matcher.
+            let entry = if matcher.is_some() { group } else { group["hooks"][0].clone() };
+            events.insert((*event).to_owned(), json!([entry]));
+        }
+        let added = events.len();
+        root.insert(ANTIGRAVITY_GROUP.to_owned(), Value::Object(events));
+        return Ok(finish(original, before, root, removed, added));
+    }
     let hooks = hooks_mut(&mut root)?;
     let removed = strip(hooks)?;
     let mut added = 0;
@@ -191,14 +219,21 @@ pub fn install(original: Option<&str>, spec: &Install) -> Result<Change, Setting
     Ok(finish(original, before, root, removed, added))
 }
 
+/// Takes our group out of an Antigravity file, and says how many events it covered.
+fn remove_antigravity_group(root: &mut Map<String, Value>) -> usize {
+    root.shift_remove(ANTIGRAVITY_GROUP).map_or(0, |group| group.as_object().map_or(1, Map::len))
+}
+
 pub fn uninstall(original: &str) -> Result<Change, SettingsError> {
     let (mut root, before) = load(Some(original))?;
-    let removed = match root.get_mut("hooks") {
-        None => 0,
-        Some(hooks) => {
-            strip(hooks.as_object_mut().ok_or_else(|| SettingsError::Malformed("hooks is not an object".into()))?)?
-        }
-    };
+    let grouped = remove_antigravity_group(&mut root);
+    let removed = grouped
+        + match root.get_mut("hooks") {
+            None => 0,
+            Some(hooks) => {
+                strip(hooks.as_object_mut().ok_or_else(|| SettingsError::Malformed("hooks is not an object".into()))?)?
+            }
+        };
     Ok(finish(Some(original), before, root, removed, 0))
 }
 
@@ -289,12 +324,14 @@ fn desired_group(event: &str, matcher: Option<&str>, spec: &Install) -> Value {
     // event itself once the agent is listening.
     // A remote agent has nothing here to start, so it takes SessionStart over HTTP
     // like every other event.
-    // Gemini and Codex run a command for every event and accept nothing else.
+    // The others run a command for every event and accept nothing else.
     let hook = if spec.host != Host::ClaudeCode {
         let command = shell_command(&spec.program, spec.host, cfg!(windows));
         match spec.host {
-            // Milliseconds here, seconds in the other two.
+            // Milliseconds here, seconds everywhere else.
             Host::Gemini => json!({"type": "command", "command": command, "name": "agent-flash", "timeout": 10_000}),
+            // Its IDE leaves the event's name out of the payload, so the command says it.
+            Host::Antigravity => json!({"type": "command", "command": format!("{command} {event}"), "timeout": 10}),
             // Codex allows a SessionEnd hook three seconds and warns about more.
             _ => json!({"type": "command", "command": command, "timeout": if event == "SessionEnd" { 3 } else { 10 }}),
         }
@@ -324,9 +361,9 @@ fn desired_group(event: &str, matcher: Option<&str>, spec: &Install) -> Value {
     Value::Object(group)
 }
 
-/// `flash hook` as one shell command line. Gemini and Codex hand `command` to a shell
-/// and ignore `args`, which only Claude Code reads, so the argument has to be in it.
-/// On Windows that shell is PowerShell for Gemini and cmd for Codex.
+/// `flash hook` as one shell command line. Every host but Claude Code hands `command` to
+/// a shell and ignores `args`, so the argument has to be in it. On Windows that shell is
+/// PowerShell for Gemini and cmd for the others.
 fn shell_command(program: &str, host: Host, windows: bool) -> String {
     let plain = program.chars().all(|c| c.is_alphanumeric() || "/:._-".contains(c) || (windows && c == '\\'));
     let program = match (plain, windows, host) {
@@ -546,6 +583,24 @@ mod tests {
         let stop = &v["hooks"]["Stop"][0]["hooks"][0];
         assert!(stop["command"].as_str().unwrap().ends_with(" hook") && stop["args"].is_null());
         assert_eq!(uninstall(&change.text).unwrap().removed, CODEX_SUBSCRIPTIONS.len());
+    }
+
+    #[test]
+    fn antigravity_hooks_live_in_a_group_of_their_own() {
+        let existing = r#"{"macropad": {"Stop": [{"type": "command", "command": "other-tool"}]}}"#;
+        let spec = Install { host: Host::Antigravity, ..spec() };
+        let change = install(Some(existing), &spec).unwrap();
+        assert_eq!((change.removed, change.added), (0, ANTIGRAVITY_SUBSCRIPTIONS.len()));
+        let v = parse(&change.text);
+        let ours = &v["agent-flash"];
+        // Stop takes its handlers directly; the tool events nest them under a matcher.
+        assert!(ours["Stop"][0]["command"].as_str().unwrap().ends_with(" hook Stop"));
+        assert_eq!(ours["PreToolUse"][0]["matcher"], "ask_question");
+        assert!(ours["PreToolUse"][0]["hooks"][0]["command"].is_string());
+        assert!(!install(Some(&change.text), &spec).unwrap().changed);
+        let removed = uninstall(&change.text).unwrap();
+        assert_eq!(removed.removed, ANTIGRAVITY_SUBSCRIPTIONS.len());
+        assert_eq!(parse(&removed.text), parse(existing));
     }
 
     #[test]

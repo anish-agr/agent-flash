@@ -336,7 +336,7 @@ security problem privately instead, as [SECURITY.md](../SECURITY.md) describes.
 flash uninstall --purge
 ```
 
-This removes the hooks from Claude Code, Gemini CLI, and Codex, and the login item,
+This removes the hooks from Claude Code, Gemini CLI, Codex, and Antigravity, and the login item,
 stops the agent, and deletes the settings and the journal. The programs stay. If Homebrew or Scoop installed them, remove them with
 `brew uninstall agent-flash` or `scoop uninstall agent-flash`. Otherwise delete
 them.

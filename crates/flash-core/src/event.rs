@@ -3,7 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Something that deserves the user's attention. Declaration order is priority
 /// order: when signals coalesce, the highest one wins.
@@ -75,7 +75,11 @@ pub struct HookEvent {
     pub tool_name: Option<String>,
     pub tool_use_id: Option<String>,
     pub notification_type: Option<String>,
+    /// Set when a subagent sent the event.
     pub agent_id: Option<String>,
+    /// Antigravity sent it. Antigravity has no event for a submitted prompt and wants a
+    /// JSON answer from every hook.
+    pub antigravity: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +110,9 @@ impl HookEvent {
     pub fn from_value(value: &Value) -> Result<Self, EventError> {
         let obj = value.as_object().ok_or(EventError::NotAnObject)?;
         let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_owned).filter(|s| !s.is_empty());
+        if let Some(name) = text("hookEventName") {
+            return Ok(Self::from_antigravity(&name, obj));
+        }
         Ok(HookEvent {
             name: text("hook_event_name").map(|n| canonical_event(&n)).ok_or(EventError::MissingEventName)?,
             session_id: text("session_id").unwrap_or_else(|| "unknown".to_owned()),
@@ -115,7 +122,35 @@ impl HookEvent {
             tool_use_id: text("tool_use_id"),
             notification_type: text("notification_type"),
             agent_id: text("agent_id"),
+            antigravity: false,
         })
+    }
+
+    /// Antigravity's payload, which has its own field names and puts how a turn ended in
+    /// `Stop` rather than in separate events.
+    fn from_antigravity(name: &str, obj: &Map<String, Value>) -> Self {
+        let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_owned).filter(|s| !s.is_empty());
+        let session = text("conversationId");
+        let reason = text("terminationReason");
+        let name = match (name, reason.as_deref()) {
+            ("Stop", Some("ERROR")) => "StopFailure",
+            // The user stopped it, so they are already looking.
+            ("Stop", Some("USER_CANCELED")) => "Interrupt",
+            // Background work is still running, and the turn stops again after it.
+            ("Stop", _) if obj.get("fullyIdle") == Some(&Value::Bool(false)) => "Interrupt",
+            _ => name,
+        };
+        HookEvent {
+            name: name.to_owned(),
+            cwd: text("cwd").or_else(|| Some(obj.get("workspacePaths")?.get(0)?.as_str()?.to_owned())),
+            permission_mode: None,
+            tool_name: obj.get("toolCall").and_then(|call| Some(call.get("name")?.as_str()?.to_owned())),
+            tool_use_id: None,
+            notification_type: None,
+            agent_id: session.clone().filter(|id| text("rootConversationId").is_some_and(|root| root != *id)),
+            session_id: session.unwrap_or_else(|| "unknown".to_owned()),
+            antigravity: true,
+        }
     }
 
     /// First eight characters of the session id: enough to tell sessions apart in a
@@ -189,9 +224,10 @@ fn gemini_alias(name: &str) -> &str {
 }
 
 /// The tool an agent uses to put a question to the user and wait for an answer:
-/// `AskUserQuestion` in Claude Code, `ask_user` in Gemini CLI.
+/// `AskUserQuestion` in Claude Code, `ask_user` in Gemini CLI, `ask_question` in
+/// Antigravity.
 fn is_question_tool(tool: Option<&str>) -> bool {
-    matches!(tool, Some("AskUserQuestion" | "ask_user"))
+    matches!(tool, Some("AskUserQuestion" | "ask_user" | "ask_question"))
 }
 
 pub fn classify(ev: &HookEvent) -> Effect {
@@ -206,7 +242,7 @@ pub fn classify(ev: &HookEvent) -> Effect {
         "PreToolUse" => Effect::Progress { tool_use_id: None },
         "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Effect::Progress { tool_use_id: id() },
         "Elicitation" => Effect::Signal { kind: Attention::Question, wait: None },
-        "ElicitationResult" => Effect::Progress { tool_use_id: None },
+        "ElicitationResult" | "Interrupt" => Effect::Progress { tool_use_id: None },
         "Notification" => match ev.notification_type.as_deref() {
             // Gemini CLI calls its permission prompt `ToolPermission`.
             Some("permission_prompt" | "ToolPermission") => Effect::Signal { kind: Attention::Approval, wait: None },
@@ -320,6 +356,25 @@ mod tests {
         );
         assert_eq!(c(json!({"hook_event_name": "user-prompt-submit", "session_id": "s"})), Effect::Prompted);
         assert_eq!(c(json!({"hook_event_name": "session-start", "session_id": "s"})), Effect::SessionStarted);
+    }
+
+    #[test]
+    fn antigravity_payloads_say_how_the_turn_ended() {
+        let stop = |reason: &str, idle: bool| {
+            ev(json!({"hookEventName": "Stop", "conversationId": "c1", "workspacePaths": ["/work/app"],
+                      "terminationReason": reason, "fullyIdle": idle}))
+        };
+        let done = stop("NO_TOOL_CALL", true);
+        assert_eq!((done.session_id.as_str(), done.cwd.as_deref()), ("c1", Some("/work/app")));
+        assert_eq!(classify(&done), Effect::Signal { kind: Attention::Done, wait: None });
+        assert_eq!(classify(&stop("ERROR", true)), Effect::Signal { kind: Attention::Error, wait: None });
+        for quiet in [stop("USER_CANCELED", true), stop("NO_TOOL_CALL", false)] {
+            assert_eq!(classify(&quiet), Effect::Progress { tool_use_id: None });
+        }
+        let ask = ev(json!({"hookEventName": "PreToolUse", "conversationId": "c2", "rootConversationId": "c1",
+                            "toolCall": {"id": "7", "name": "ask_question", "args": {}}}));
+        assert_eq!(classify(&ask), Effect::Signal { kind: Attention::Question, wait: None });
+        assert!(ask.agent_id.is_some() && done.agent_id.is_none(), "only a child conversation is a subagent");
     }
 
     #[test]

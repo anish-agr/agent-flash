@@ -140,9 +140,12 @@ enum Command {
         #[command(subcommand)]
         action: hooks::HooksAction,
     },
-    /// Deliver one hook event, read from standard input, to the agent. Codex's hooks
-    /// run this; Claude Code's post to the agent themselves
-    Hook,
+    /// Deliver one hook event, read from standard input, to the agent. The hooks of
+    /// Gemini CLI, Codex and Antigravity run this; Claude Code's post to it themselves
+    Hook {
+        /// The event's name, for an agent that leaves it out of its input
+        event: Option<String>,
+    },
     /// Start, stop or run the background agent
     Agent {
         #[command(subcommand)]
@@ -269,8 +272,8 @@ pub fn main() -> ExitCode {
         Some(Command::Stats { since, json }) => report::stats(&env, &since, json),
         Some(Command::Config { action }) => config::run(&env, action),
         Some(Command::Hooks { action }) => hooks::run(&env, action),
-        Some(Command::Hook) => {
-            agent::deliver(&env);
+        Some(Command::Hook { event }) => {
+            agent::deliver(&env, event.as_deref());
             Ok(())
         }
         Some(Command::Agent { action: agent::AgentAction::Run { headless, port } }) => {

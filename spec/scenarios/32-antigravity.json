@@ -1,0 +1,43 @@
+{
+  "title": "Antigravity has no prompt event, so a conversation counts as yours unless a subagent runs it",
+  "steps": [
+    { "at": "0s", "hook": { "hook_event_name": "UserPromptSubmit", "session_id": "claude", "cwd": "/work/app" } },
+    {
+      "at": "1m",
+      "note": "The agent asks something",
+      "hook": { "hookEventName": "PreToolUse", "conversationId": "a1", "cwd": "/work/app", "toolCall": { "name": "ask_question" } },
+      "expect": ["flash question"],
+      "waiting": 1
+    },
+    {
+      "at": "2m",
+      "note": "Answered",
+      "hook": { "hookEventName": "PostToolUse", "conversationId": "a1", "cwd": "/work/app", "toolCall": { "name": "ask_question" } },
+      "expect": [],
+      "waiting": 0
+    },
+    {
+      "at": "3m",
+      "note": "Background work is still running, so the turn is not over",
+      "hook": { "hookEventName": "Stop", "conversationId": "a1", "cwd": "/work/app", "terminationReason": "NO_TOOL_CALL", "fullyIdle": false },
+      "expect": []
+    },
+    {
+      "at": "4m",
+      "hook": { "hookEventName": "Stop", "conversationId": "a1", "cwd": "/work/app", "terminationReason": "NO_TOOL_CALL", "fullyIdle": true },
+      "expect": ["flash done"]
+    },
+    {
+      "at": "5m",
+      "note": "A subagent finishing is not the end of your turn",
+      "hook": { "hookEventName": "Stop", "conversationId": "a2", "rootConversationId": "a1", "cwd": "/work/app", "terminationReason": "NO_TOOL_CALL", "fullyIdle": true },
+      "expect": ["suppressed background"]
+    },
+    {
+      "at": "6m",
+      "note": "Stopped by hand",
+      "hook": { "hookEventName": "Stop", "conversationId": "a1", "cwd": "/work/app", "terminationReason": "USER_CANCELED", "fullyIdle": true },
+      "expect": []
+    }
+  ]
+}

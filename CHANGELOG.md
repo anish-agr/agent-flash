@@ -6,6 +6,12 @@ Notable changes to Agent Flash. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `flash hooks antigravity` adds hooks for Google Antigravity's app, IDE, and command
+  line. Finished turns, failed turns, and questions flash. Antigravity has no hook for
+  a permission prompt, so approvals do not.
+
 ### Changed
 
 - The Homebrew formula moved into this repository, at `HomebrewFormula/`, so there is
@@ -37,7 +43,7 @@ Notable changes to Agent Flash. The format follows
 - `flash uninstall` removes the hooks first, and carries on when a step fails. An agent
   that was slow to stop used to end it early, with the hooks and the login item still
   in place.
-- `flash uninstall` removes the hooks from Gemini CLI, from Codex, and from every
+- `flash uninstall` removes the hooks from Gemini CLI, Codex, Antigravity, and every
   Claude Code settings file they were installed in, not only the current one.
 
 ## [3.0.0] - 2026-11-20
