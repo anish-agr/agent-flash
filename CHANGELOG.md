@@ -4,13 +4,18 @@ Notable changes to Agent Flash. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [3.1.0] - 2026-12-23
 
 ### Added
 
 - `flash hooks antigravity` adds hooks for Google Antigravity's app, IDE, and command
   line. Finished turns, failed turns, and questions flash. Antigravity has no hook for
   a permission prompt, so approvals do not.
+- `flash.skip_when_low_memory`, on by default: no flash is drawn while under 5% of
+  memory is free on Windows, or under critical memory pressure on macOS, and a standby
+  flash that is already up comes down. A flash could stick on the screen then, because
+  the agent had to be read back from disk before it could fade. Flashes return by
+  themselves, and `flash log` lists the ones held back.
 
 ### Changed
 
@@ -36,6 +41,10 @@ Notable changes to Agent Flash. The format follows
 
 ### Fixed
 
+- A standby flash clears after one key press or mouse move made while it first plays.
+  On Windows that input was ignored, and the flash stayed until the next one.
+- A flash on Windows takes half the memory, because the agent no longer keeps its own
+  copy of the picture next to the system's.
 - Gemini CLI and Codex sessions flash. Both ignore the `args` that 3.0.0 wrote, so
   their hooks ran `flash` with no command and no event ever arrived. `flash install`
   replaces hooks that 3.0.0 added.
@@ -55,8 +64,7 @@ Notable changes to Agent Flash. The format follows
   fading to an empty chair. Nothing can clear it until it has been up as long as an
   ordinary flash would have lasted, so a hand already on the mouse cannot cut it
   short. The input that clears it is the same input that ends
-  being away, so coming back shows you the signal and dismisses it. A held flash
-  appears in `flash log` as `standby approval` rather than `flash approval`.
+  being away, so coming back shows you the signal and dismisses it.
 - `flash hooks gemini` points Gemini CLI's hooks at the agent. Gemini renames
   several events, and the engine follows Gemini's own mapping, so `AfterAgent` is a
   finished turn and `BeforeAgent` a submitted prompt. Its question tool, `ask_user`,
